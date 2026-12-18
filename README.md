@@ -5,7 +5,7 @@ Downloads HF models over BitTorrent from [Pirate Face](https://pirateface.co) se
 ## Install
 
 ```sh
-uv tool install pirateface
+uv tool install pirateface && pf status
 ```
 
 For the Hugging Face hook (transformers, diffusers, `hf download` pulling from the swarm), install into the environment where you run those tools:
@@ -46,6 +46,7 @@ pf find-model FILE         # which listed models hold this file (sha256)
 pf keep publish|resolve    # a model's magnet on the DHT, found by its repo id
 pf origin <path...>        # where local files came from (--index for a trust-index.jsonl.gz offline)
 pf dedupe                  # duplicate Hugging Face cache blobs (--apply to hardlink, default dry run)
+pf status                  # local hook settings, site reachability, cache usage and index state (--json)
 ```
 
 After the first successful `pf download` or magnet seed on a machine, one line asks for a star. Set `PF_NO_STAR_HINT=1` or `PF_QUIET=1` to suppress it.

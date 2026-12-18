@@ -516,10 +516,11 @@ def _main():
     )
     f.add_argument("file", help="the local file to identify")
 
-    from pirateface import dedupe, origin
+    from pirateface import dedupe, origin, status
 
     dedupe.register(sub)
     origin.register(sub)
+    status.register(sub)
     from pirateface import keep
 
     keep.register(sub)
@@ -588,6 +589,9 @@ def _main():
 
     if args.cmd == "keep":
         return keep.run(args)
+
+    if args.cmd == "status":
+        return status.run(args)
 
     from pirateface import config, magnet, ui
     from pirateface._internal.regex import REPO_STRICT
