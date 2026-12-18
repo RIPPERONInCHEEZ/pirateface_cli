@@ -2,9 +2,12 @@
 
 The manifest is the only record of ownership: eviction deletes files only when a manifest entry names
 them and the plan's evict list also names them, so nothing outside the node's own placements is ever
-touched. Every path is re-checked against the Smart Seeding directory at delete time."""
+touched. Files inside the directory that no entry names are counted against the budget and deleted only
+when the operator chooses to at startup. Every path is re-checked against the Smart Seeding directory at
+delete time."""
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,8 +118,69 @@ def file_path(fleet_dir, entry):
     return torrent_dir(fleet_dir, entry.infohash) / entry.torrent_name / entry.path
 
 
+_LIBTORRENT_PART_FILE = re.compile(r"\.[0-9a-f]{40,64}\.parts")
+_MANIFEST_TEMP = re.compile(r"\.[0-9a-f]{32}\.part")  # write_bytes' temp file for the manifest
+
+
+def _files_not_held(fleet_dir, entries):
+    """Every regular file under the Smart Seeding directory that no entry's file_path names, except the
+    manifest and its temp file. Symlinks are skipped: their bytes live elsewhere."""
+    root = Path(fleet_dir)
+    if not root.is_dir():
+        return []
+    named = {file_path(root, entry).resolve() for entry in entries}
+    found = []
+    for path in root.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.parent == root and (path.name == MANIFEST or _MANIFEST_TEMP.fullmatch(path.name)):
+            continue
+        if path.resolve() not in named:
+            found.append(path)
+    return sorted(found)
+
+
+def unrecorded(fleet_dir, entries):
+    """Files in the Smart Seeding directory that no manifest entry names: leftovers of the old shared
+    layout the migration could not claim, and files a fetch wrote before the process stopped. They are
+    never evicted, so only the operator can remove them. libtorrent's part file of a held torrent (the
+    edge bytes of pieces shared with unselected files) is not listed: the held files' check needs it."""
+    held = {entry.infohash for entry in entries}
+    root = Path(fleet_dir)
+    return [
+        path
+        for path in _files_not_held(fleet_dir, entries)
+        if not (path.parent.parent == root and path.parent.name in held and _LIBTORRENT_PART_FILE.fullmatch(path.name))
+    ]
+
+
+def remove_unrecorded(fleet_dir, paths):
+    """Delete the given unrecorded files -- each re-checked to sit inside the Smart Seeding directory -- then
+    every folder the deletes left empty. Returns (files removed, bytes freed on disk)."""
+    root = Path(fleet_dir).resolve()
+    removed = freed = 0
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+            continue
+        size = allocated_bytes(path)
+        path.unlink()
+        removed += 1
+        freed += size
+        parent = path.parent
+        while parent.resolve() != root and parent.resolve().is_relative_to(root):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+    return removed, freed
+
+
 def occupied_bytes(fleet_dir, entries):
-    total = 0
+    """The disk the Smart Seeding directory uses, as the budget sees it: each held file by its entry's rule,
+    plus every file no entry names, at its allocated size. Unrecorded files take real disk; leaving them
+    out let plans pack past the pledge."""
+    total = sum(allocated_bytes(path) for path in _files_not_held(fleet_dir, entries))
     for entry in entries:
         if not on_disk(fleet_dir, entry):
             continue

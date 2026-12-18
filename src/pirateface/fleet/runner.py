@@ -6,6 +6,7 @@ keeps every file it holds and deletes nothing when a fetch fails."""
 import contextlib
 import dataclasses
 import random
+import re
 import sys
 import threading
 import time
@@ -19,13 +20,26 @@ from pirateface.client.files import Unsafe, _file_index, files_in
 from pirateface.client.torrent.session import _get_session
 from pirateface.fleet import apply, heartbeat, plan
 from pirateface.fleet.download import FetchError, _torrent_params, fetch_model
-from pirateface.fleet.store import HeldFile, Store, StoreError, allocated_bytes, file_path, on_disk, torrent_dir
+from pirateface.fleet.store import (
+    HeldFile,
+    Store,
+    StoreError,
+    allocated_bytes,
+    file_path,
+    on_disk,
+    remove_unrecorded,
+    torrent_dir,
+    unrecorded,
+)
 from pirateface.magnet import _CHECKING
+
+_INFOHASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 POLL_SECONDS = 45 * 60  # the plan is re-asked about every 45 minutes, +/- 25% jitter
 JITTER = 0.25
 BACKOFF_START = 60  # the first pause after a failed fetch or apply; doubles to the cap
 BACKOFF_CAP = 30 * 60
+ASK_SECONDS = 120  # the startup question about unrecorded files; no answer keeps them
 
 
 class _RateSnapshot:
@@ -140,6 +154,10 @@ def run(args):
         held.load()
     except (OSError, StoreError) as e:
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
+    try:
+        _handle_unrecorded(fleet_dir, held, args.unrecorded or "ask")
+    except OSError as e:
+        sys.exit(f"error: could not clean up the Smart Seeding directory {fleet_dir}: {e}")
     handles = {}
     _resume_held(fleet_dir, held, handles)
     plan_box = {}
@@ -205,6 +223,69 @@ def _apply(budget_bytes, current, fleet_dir, held, handles):
     for repo_id, path, why in decision.skipped:
         print(f"[pirateface] smart-seed: skipped {repo_id} {path}: {why}")
     held.save()
+
+
+def _ask(prompt, timeout):
+    """One line from the terminal, or None when nothing was entered within timeout seconds (or stdin closed).
+    A thread rather than select() so it also works on Windows consoles; an unanswered reader thread is a
+    daemon and nothing else reads stdin afterwards."""
+    box = {}
+
+    def read():
+        with contextlib.suppress(EOFError, OSError):
+            box["answer"] = input(prompt)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    return box.get("answer")
+
+
+def _handle_unrecorded(fleet_dir, held, mode):
+    """Files in the Smart Seeding directory that the manifest does not list (old-layout leftovers, fetches
+    cut short before they were recorded). They always count against the budget; this decides whether they
+    stay. mode "delete" removes them, "keep" leaves them for the operator to repair, and "ask" (the default)
+    asks on a terminal -- Enter deletes -- and keeps them when there is no terminal, or no answer within
+    ASK_SECONDS, so an unattended start never deletes anything."""
+    found = unrecorded(fleet_dir, held.entries)
+    if not found:
+        return
+    total = sum(allocated_bytes(path) for path in found)
+    groups = {}
+    for path in found:
+        parts = path.relative_to(fleet_dir).parts
+        key = "/".join(parts[:2]) if len(parts) > 2 and _INFOHASH.fullmatch(parts[0]) else parts[0]
+        count, size = groups.get(key, (0, 0))
+        groups[key] = (count + 1, size + allocated_bytes(path))
+    print(
+        f"[pirateface] smart-seed: {len(found)} files ({ui.gb(total)} on disk) in {fleet_dir} are not in the "
+        "manifest; they count against the budget and are never evicted:"
+    )
+    for key, (count, size) in sorted(groups.items()):
+        print(f"[pirateface] smart-seed:   {key}: {count} files, {ui.gb(size)}")
+    if mode == "ask":
+        if not sys.stdin.isatty():
+            print(
+                "[pirateface] smart-seed: kept them (no terminal to ask on); "
+                "rerun with --unrecorded delete to free the space"
+            )
+            return
+        answer = _ask(
+            f"Delete them? Keep them only to repair them by hand. No answer in {ASK_SECONDS} s keeps them. [Y/n] ",
+            ASK_SECONDS,
+        )
+        if answer is None:
+            print(
+                f"\n[pirateface] smart-seed: no answer in {ASK_SECONDS} s; kept them. "
+                "Rerun with --unrecorded delete to free the space"
+            )
+            return
+        mode = "keep" if answer.strip().lower() in ("n", "no") else "delete"
+    if mode == "keep":
+        print("[pirateface] smart-seed: kept them; they stay counted against the budget")
+        return
+    removed, freed = remove_unrecorded(fleet_dir, found)
+    print(f"[pirateface] smart-seed: deleted {removed} unrecorded files, freeing {ui.gb(freed)}")
 
 
 def _resume_held(fleet_dir, held, handles):

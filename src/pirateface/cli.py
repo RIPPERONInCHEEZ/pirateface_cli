@@ -127,6 +127,13 @@ def _add_smart_seed_options(fl, budget_required=True):
         metavar="MB/s",
         help="cap Smart Seeding's upload at this many decimal MB/s (default: unlimited)",
     )
+    fl.add_argument(
+        "--unrecorded",
+        choices=("ask", "delete", "keep"),
+        help="files in the Smart Seeding directory that its manifest does not list (old-layout leftovers, "
+        "interrupted fetches): ask at startup (default; no terminal, or no answer in 120 s, = keep), delete "
+        "them, or keep them to repair by hand. Kept files count against the budget",
+    )
 
 
 def _hashing_threads(value):
@@ -538,9 +545,12 @@ def _main():
             if args.repo_id or args.folder:
                 sys.exit("error: --budget activates Smart Seeding; do not pass a model repo or folder")
             args.cmd = "smart-seed"
-        elif args.dir is not None or args.max_down is not None or args.max_up is not None:
+        elif (
+            args.dir is not None or args.max_down is not None or args.max_up is not None or args.unrecorded is not None
+        ):
             sys.exit(
-                "error: --dir, --max-down and --max-up require --budget: pf seed --budget SIZE activates Smart Seeding"
+                "error: --dir, --max-down, --max-up and --unrecorded require --budget: "
+                "pf seed --budget SIZE activates Smart Seeding"
             )
 
     if args.cmd == "index":
