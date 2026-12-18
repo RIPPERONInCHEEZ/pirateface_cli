@@ -1,0 +1,9 @@
+.git
+.venv
+.idea
+.serena
+dist
+tests
+docs
+**/__pycache__
+docker/.env

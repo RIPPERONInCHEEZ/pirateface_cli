@@ -1,0 +1,49 @@
+# Pirate Face with Docker Compose. Copy docker/.env.example to docker/.env, set the paths, then:
+#
+#   mkdir -p "$PF_STATE" "$PF_DATA" && chown "$PUID:$PGID" "$PF_STATE" "$PF_DATA"
+#   docker compose -f docker/compose.yaml --profile smart-seed up -d     # or --profile work
+#
+# Both services share one hardened template. Disk use is limited to the two host folders; logs are capped.
+
+x-pf: &pf
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  image: pirateface:local
+  user: "${PUID:-1000}:${PGID:-1000}"
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    PIRATEFACE_KEY: ${PIRATEFACE_KEY:-}
+    HF_TOKEN: ${HF_TOKEN:-}
+  volumes:
+    # create_host_path: false: a missing host folder is an error, not a root-owned folder Docker made.
+    - type: bind
+      source: ${PF_STATE:?set PF_STATE to a host folder for keys, checkpoints and caches}
+      target: /state
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${PF_DATA:?set PF_DATA to a host folder on the disk you pledge}
+      target: /data
+      bind: {create_host_path: false}
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+  restart: unless-stopped
+
+services:
+  smart-seed:
+    <<: *pf
+    profiles: [smart-seed]
+    command: ["seed", "--budget", "${PF_BUDGET:-100G}", "--dir", "/data/fleet"]
+    ports:
+      - "${PF_PORT:-6881}:6881/tcp"
+      - "${PF_PORT:-6881}:6881/udp"
+
+  work:
+    <<: *pf
+    profiles: [work]
+    command: ["work", "--name", "${PF_WORK_NAME:-docker}", "-y"]
