@@ -57,6 +57,8 @@ Use `pf work --hashing-threads N` (1–256, default 1) to download and hash up t
 
 An interrupted run resumes its private checkpoint while the lease is active. A new lease for the same revision and files can reuse it. The worker discards an invalid checkpoint and rebuilds from scratch. `pf work --clear-progress` discards the saved hashes while keeping the lease. `--name` keeps concurrent workers' checkpoints apart.
 
+When `pf smart-seed` restarts, libtorrent first checks the completed torrents it re-adds. During this check, disk activity can be high even if nothing is uploading. On a large seed directory, allow the check to finish before treating the lack of uploads as a stall.
+
 Run `pf <command> --help` for every flag.
 
 ## When a torrent is behind the listing
